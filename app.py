@@ -826,7 +826,7 @@ show_model_performance()
 st.markdown("---")
 
 st.caption(
-    "AI-Powered Customer Churn Prediction & Business "
+    "Customer Churn Prediction & Decision Support Platform "
     "Intelligence System | Built with Python, Scikit-learn "
     "and Streamlit"
 )
