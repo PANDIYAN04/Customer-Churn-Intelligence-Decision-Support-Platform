@@ -48,9 +48,10 @@ st.set_page_config(
 
 @st.cache_resource
 def load_model():
+
     model = joblib.load(MODEL_PATH)
 
-    with open(CONFIG_PATH, "r") as file:
+    with open(CONFIG_PATH, "r", encoding="utf-8") as file:
         config = json.load(file)
 
     return model, config
@@ -58,10 +59,12 @@ def load_model():
 
 @st.cache_data
 def load_customer_data():
+
     return pd.read_csv(DATA_PATH)
 
 
 try:
+
     model, model_config = load_model()
     historical_data = load_customer_data()
 
@@ -69,12 +72,17 @@ try:
         model_config["decision_threshold"]
     )
 
+    if not 0 <= THRESHOLD <= 1:
+        raise ValueError("Invalid decision threshold.")
+
 except FileNotFoundError as error:
+
     st.error(f"Required project file not found: {error}")
     st.stop()
 
 except Exception as error:
-    st.error(f"Unable to load the project files: {error}")
+
+    st.error(f"Unable to load project files: {error}")
     st.stop()
 
 
@@ -93,6 +101,169 @@ def get_risk_category(probability):
     return "Low"
 
 
+def prepare_churn_column(data):
+
+    if "Churn" not in data.columns:
+        return None
+
+    churn = data["Churn"]
+
+    if pd.api.types.is_numeric_dtype(churn):
+
+        values = pd.to_numeric(churn, errors="coerce")
+
+        return values.where(values.isin([0, 1]))
+
+    mapping = {
+        "yes": 1,
+        "no": 0,
+        "true": 1,
+        "false": 0,
+        "1": 1,
+        "0": 0
+    }
+
+    return (
+        churn.astype(str)
+        .str.strip()
+        .str.lower()
+        .map(mapping)
+    )
+
+
+def prepare_numeric_series(data, column):
+
+    if column not in data.columns:
+        return pd.Series(dtype="float64")
+
+    values = pd.to_numeric(
+        data[column],
+        errors="coerce"
+    )
+
+    values = values.replace(
+        [np.inf, -np.inf],
+        np.nan
+    )
+
+    return values.dropna()
+
+
+def get_customer_value(customer_data, column):
+
+    value = pd.to_numeric(
+        pd.Series([customer_data.get(column)]),
+        errors="coerce"
+    ).iloc[0]
+
+    if pd.isna(value) or not np.isfinite(value):
+        return None
+
+    return float(value)
+
+
+# ============================================================
+# 5. SAFE BOXPLOT FUNCTION
+# ============================================================
+
+def show_boxplot(
+    historical_data,
+    customer_data,
+    column,
+    title,
+    ylabel
+):
+
+    churn = prepare_churn_column(historical_data)
+
+    if churn is None or column not in historical_data.columns:
+
+        st.warning(
+            f"Required historical data for {title} is unavailable."
+        )
+        return
+
+    retained = prepare_numeric_series(
+        historical_data.loc[churn == 0],
+        column
+    )
+
+    churned = prepare_numeric_series(
+        historical_data.loc[churn == 1],
+        column
+    )
+
+    customer_value = get_customer_value(
+        customer_data,
+        column
+    )
+
+    if retained.empty or churned.empty:
+
+        st.warning(
+            f"Not enough valid data to display {title}."
+        )
+        return
+
+    fig, ax = plt.subplots(figsize=(9, 5))
+
+    try:
+
+        ax.boxplot(
+            [
+                retained.to_numpy(dtype=float),
+                churned.to_numpy(dtype=float)
+            ],
+            patch_artist=True
+        )
+
+        # Compatible axis labels across Matplotlib versions
+        ax.set_xticks([1, 2])
+
+        ax.set_xticklabels(
+            ["Retained", "Churned"]
+        )
+
+        if customer_value is not None:
+
+            ax.scatter(
+                [1, 2],
+                [customer_value, customer_value],
+                color="red",
+                marker="D",
+                s=90,
+                label="Selected Customer",
+                zorder=5
+            )
+
+            ax.legend()
+
+        ax.set_ylabel(ylabel)
+        ax.set_title(title)
+        ax.grid(axis="y", alpha=0.25)
+
+        fig.tight_layout()
+
+        st.pyplot(
+            fig,
+            use_container_width=True
+        )
+
+        st.caption(
+            "The box plots show historical retained and churned "
+            "customer distributions. Red diamonds indicate the "
+            "selected customer's value."
+        )
+
+    finally:
+
+        plt.close(fig)
+
+
+# ============================================================
+# 6. CUSTOMER VISUALIZATIONS
+# ============================================================
+
 def show_customer_visualizations(
     probability,
     customer_data,
@@ -100,83 +271,120 @@ def show_customer_visualizations(
 ):
 
     st.markdown("---")
+
     st.header("📊 Customer Analytics")
 
+    probability = float(probability)
+
+    if not np.isfinite(probability) or not 0 <= probability <= 1:
+
+        st.error("Invalid churn probability.")
+        return
+
     churn_probability = probability * 100
-    retention_probability = (1 - probability) * 100
+
+    retention_probability = (
+        1 - probability
+    ) * 100
 
     # --------------------------------------------------------
-    # CHART 1: CHURN PROBABILITY GAUGE
+    # CHART 1: CHURN PROBABILITY
     # --------------------------------------------------------
 
-    st.subheader("1. Churn Probability vs Decision Threshold")
+    st.subheader(
+        "1. Churn Probability vs Decision Threshold"
+    )
 
     fig, ax = plt.subplots(figsize=(10, 2.5))
 
-    ax.barh(
-        ["Customer"],
-        [1],
-        color="#E5E7EB"
-    )
+    try:
 
-    ax.barh(
-        ["Customer"],
-        [probability],
-        color="#E76F51"
-    )
+        ax.barh(
+            ["Customer"],
+            [1],
+            color="#E5E7EB"
+        )
 
-    ax.axvline(
-        THRESHOLD,
-        color="#2563EB",
-        linestyle="--",
-        linewidth=2,
-        label=f"Decision threshold: {THRESHOLD:.0%}"
-    )
+        ax.barh(
+            ["Customer"],
+            [probability],
+            color="#E76F51"
+        )
 
-    ax.set_xlim(0, 1)
-    ax.set_xlabel("Churn Probability")
-    ax.set_title("Customer Churn Risk")
-    ax.legend(loc="lower right")
+        ax.axvline(
+            THRESHOLD,
+            color="#2563EB",
+            linestyle="--",
+            linewidth=2,
+            label=f"Decision threshold: {THRESHOLD:.0%}"
+        )
 
-    for spine in ax.spines.values():
-        spine.set_visible(False)
+        ax.set_xlim(0, 1)
 
-    st.pyplot(fig)
-    plt.close(fig)
+        ax.set_xlabel("Churn Probability")
+
+        ax.set_title("Customer Churn Risk")
+
+        ax.legend(loc="lower right")
+
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+
+        fig.tight_layout()
+
+        st.pyplot(fig, use_container_width=True)
+
+    finally:
+
+        plt.close(fig)
 
     st.caption(
         f"The customer has a {churn_probability:.2f}% "
-        f"estimated churn probability. The model's decision "
-        f"threshold is {THRESHOLD:.0%}."
+        f"estimated churn probability. The decision threshold "
+        f"is {THRESHOLD:.0%}."
     )
 
     # --------------------------------------------------------
     # CHART 2: CHURN VS RETENTION DONUT
     # --------------------------------------------------------
 
-    st.subheader("2. Predicted Churn vs Retention")
+    st.subheader(
+        "2. Predicted Churn vs Retention"
+    )
 
-    col1, col2 = st.columns([1, 1])
+    col1, col2 = st.columns(2)
 
     with col1:
 
         fig, ax = plt.subplots(figsize=(5, 4))
 
-        ax.pie(
-            [churn_probability, retention_probability],
-            labels=["Churn", "Retention"],
-            autopct="%1.1f%%",
-            startangle=90,
-            wedgeprops={
-                "width": 0.40,
-                "edgecolor": "white"
-            }
-        )
+        try:
 
-        ax.set_title("Prediction Probability Distribution")
+            ax.pie(
+                [
+                    churn_probability,
+                    retention_probability
+                ],
+                labels=["Churn", "Retention"],
+                autopct="%1.1f%%",
+                startangle=90,
+                wedgeprops={
+                    "width": 0.40,
+                    "edgecolor": "white"
+                }
+            )
 
-        st.pyplot(fig)
-        plt.close(fig)
+            ax.set_title(
+                "Prediction Probability Distribution"
+            )
+
+            fig.tight_layout()
+
+            st.pyplot(fig, use_container_width=True)
+
+        finally:
+
+            plt.close(fig)
 
     with col2:
 
@@ -191,166 +399,129 @@ def show_customer_visualizations(
         )
 
         st.info(
-            "These values represent the model's estimated "
-            "probabilities, not guaranteed customer outcomes."
+            "These values represent estimated probabilities, "
+            "not guaranteed customer outcomes."
         )
-
-    # --------------------------------------------------------
 
     # --------------------------------------------------------
     # CHART 3: CUSTOMER TENURE COMPARISON
     # --------------------------------------------------------
 
-    st.subheader("3. Customer Tenure Comparison")
-
-    # Convert tenure values to numeric
-    retained_tenure = pd.to_numeric(
-        historical_data.loc[
-            historical_data["Churn"] == 0, "tenure"
-        ],
-        errors="coerce"
-    ).dropna()
-
-    churned_tenure = pd.to_numeric(
-        historical_data.loc[
-            historical_data["Churn"] == 1, "tenure"
-        ],
-        errors="coerce"
-    ).dropna()
-
-    customer_tenure = pd.to_numeric(
-        pd.Series([customer_data["tenure"]]),
-        errors="coerce"
-    ).iloc[0]
-
-    # Create chart
-    if len(retained_tenure) > 0 and len(churned_tenure) > 0:
-
-        fig, ax = plt.subplots(figsize=(9, 5))
-
-        ax.boxplot(
-            [retained_tenure.values, churned_tenure.values],
-            tick_labels=["Retained", "Churned"],
-            patch_artist=True
-        )
-
-        # Selected customer marker
-        if pd.notna(customer_tenure):
-            ax.scatter(
-                [1, 2],
-                [customer_tenure, customer_tenure],
-                color="red",
-                marker="D",
-                s=90,
-                label="Selected Customer",
-                zorder=5
-            )
-            ax.legend()
-
-        ax.set_ylabel("Tenure (Months)")
-        ax.set_title("Tenure Distribution by Historical Churn Group")
-
-        st.pyplot(fig)
-        plt.close(fig)
-
-        st.caption(
-            "The box plots show historical customer tenure "
-            "distributions. Red diamonds indicate the selected "
-            "customer's tenure."
-        )
-
-    else:
-        st.warning(
-            "Not enough valid historical tenure data "
-            "to generate this comparison."
-        )
-
+    show_boxplot(
+        historical_data,
+        customer_data,
+        "tenure",
+        "3. Customer Tenure Comparison",
+        "Tenure (Months)"
+    )
 
     # --------------------------------------------------------
     # CHART 4: MONTHLY CHARGES COMPARISON
     # --------------------------------------------------------
 
-    st.subheader("4. Monthly Charges Comparison")
-
-    retained_charges = historical_data.loc[
-        historical_data["Churn"] == 0,
-        "MonthlyCharges"
-    ]
-
-    churned_charges = historical_data.loc[
-        historical_data["Churn"] == 1,
-        "MonthlyCharges"
-    ]
-
-    fig, ax = plt.subplots(figsize=(9, 5))
-
-    ax.boxplot(
-        [retained_charges, churned_charges],
-        labels=["Retained", "Churned"],
-        patch_artist=True
-    )
-
-    customer_charges = customer_data["MonthlyCharges"]
-
-    ax.scatter(
-        [1, 2],
-        [customer_charges, customer_charges],
-        color="red",
-        marker="D",
-        s=90,
-        label="Selected Customer",
-        zorder=5
-    )
-
-    ax.set_ylabel("Monthly Charges")
-    ax.set_title("Monthly Charges by Historical Churn Group")
-    ax.legend()
-
-    st.pyplot(fig)
-    plt.close(fig)
-
-    st.caption(
-        "Compare the selected customer's monthly charges "
-        "with the historical retained and churned groups."
+    show_boxplot(
+        historical_data,
+        customer_data,
+        "MonthlyCharges",
+        "4. Monthly Charges Comparison",
+        "Monthly Charges"
     )
 
     # --------------------------------------------------------
     # CHART 5: CONTRACT DISTRIBUTION
     # --------------------------------------------------------
 
-    st.subheader("5. Historical Churn by Contract Type")
+    st.subheader(
+        "5. Historical Churn by Contract Type"
+    )
+
+    if (
+        "Contract" not in historical_data.columns
+        or "Churn" not in historical_data.columns
+    ):
+
+        st.warning(
+            "Contract or Churn column is missing."
+        )
+
+        return
+
+    churn = prepare_churn_column(historical_data)
+
+    contract_data = historical_data[["Contract"]].copy()
+
+    contract_data["ChurnNumeric"] = churn
+
+    contract_data = contract_data.dropna(
+        subset=["Contract", "ChurnNumeric"]
+    )
+
+    if contract_data.empty:
+
+        st.warning(
+            "No valid contract data available."
+        )
+
+        return
 
     contract_churn = (
-        historical_data.groupby("Contract", observed=False)["Churn"]
+        contract_data.groupby("Contract")["ChurnNumeric"]
         .mean()
         .mul(100)
         .sort_values(ascending=False)
     )
 
-    fig, ax = plt.subplots(figsize=(9, 5))
+    if contract_churn.empty:
 
-    ax.bar(
-        contract_churn.index,
-        contract_churn.values
-    )
-
-    ax.set_ylabel("Churn Rate (%)")
-    ax.set_xlabel("Contract Type")
-    ax.set_title("Historical Churn Rate by Contract Type")
-
-    for index, value in enumerate(contract_churn.values):
-
-        ax.text(
-            index,
-            value + 1,
-            f"{value:.1f}%",
-            ha="center"
+        st.warning(
+            "Unable to calculate contract churn rates."
         )
 
-    ax.set_ylim(0, max(contract_churn.values) + 12)
+        return
 
-    st.pyplot(fig)
-    plt.close(fig)
+    fig, ax = plt.subplots(figsize=(9, 5))
+
+    try:
+
+        bars = ax.bar(
+            contract_churn.index.astype(str),
+            contract_churn.values
+        )
+
+        ax.set_ylabel("Churn Rate (%)")
+
+        ax.set_xlabel("Contract Type")
+
+        ax.set_title(
+            "Historical Churn Rate by Contract Type"
+        )
+
+        ax.grid(axis="y", alpha=0.25)
+
+        for bar, value in zip(
+            bars,
+            contract_churn.values
+        ):
+
+            ax.text(
+                bar.get_x() + bar.get_width() / 2,
+                value + 1,
+                f"{value:.1f}%",
+                ha="center"
+            )
+
+        ax.set_ylim(
+            0,
+            max(10, float(contract_churn.max()) + 12)
+        )
+
+        fig.tight_layout()
+
+        st.pyplot(fig, use_container_width=True)
+
+    finally:
+
+        plt.close(fig)
 
     st.caption(
         "This chart shows historical churn rates for each "
@@ -359,52 +530,68 @@ def show_customer_visualizations(
 
 
 # ============================================================
-# 5. MODEL PERFORMANCE SECTION
+# 7. MODEL PERFORMANCE SECTION
 # ============================================================
 
 def show_model_performance():
 
     st.markdown("---")
-    st.header("🎯 Machine Learning Model Performance")
+
+    st.header(
+        "🎯 Machine Learning Model Performance"
+    )
 
     st.write(
         "The following results come from the model evaluation "
         "performed on the held-out test dataset."
     )
 
-    metric_file = EVALUATION_DIR / "evaluation_metrics.csv"
+    metric_file = (
+        EVALUATION_DIR / "evaluation_metrics.csv"
+    )
 
     if metric_file.exists():
 
-        metrics = pd.read_csv(metric_file)
+        try:
 
-        st.subheader("Evaluation Metrics")
+            metrics = pd.read_csv(metric_file)
 
-        st.dataframe(
-            metrics,
-            use_container_width=True,
-            hide_index=True
-        )
+            st.subheader("Evaluation Metrics")
 
-    # Display evaluation plots if available
+            st.dataframe(
+                metrics,
+                use_container_width=True,
+                hide_index=True
+            )
+
+        except Exception as error:
+
+            st.warning(
+                f"Unable to display evaluation metrics: {error}"
+            )
 
     chart_files = [
+
         (
             "confusion_matrix_optimized.png",
             "Confusion Matrix"
         ),
+
         (
             "roc_curve.png",
             "ROC Curve"
         ),
+
         (
             "precision_recall_curve.png",
             "Precision-Recall Curve"
         ),
+
         (
             "threshold_analysis.png",
             "Decision Threshold Analysis"
         )
+
     ]
 
     for index in range(0, len(chart_files), 2):
@@ -417,6 +604,7 @@ def show_model_performance():
         ):
 
             filename, title = item
+
             image_path = EVALUATION_DIR / filename
 
             with col:
@@ -432,10 +620,12 @@ def show_model_performance():
 
 
 # ============================================================
-# 6. MAIN DASHBOARD HEADER
+# 8. MAIN DASHBOARD HEADER
 # ============================================================
 
-st.title("📊 AI-Powered Customer Churn Prediction System")
+st.title(
+    "📊 AI-Powered Customer Churn Prediction System"
+)
 
 st.markdown(
     """
@@ -451,10 +641,12 @@ st.markdown("---")
 
 
 # ============================================================
-# 7. MODEL INFORMATION
+# 9. MODEL INFORMATION
 # ============================================================
 
-st.sidebar.title("⚙️ Model Information")
+st.sidebar.title(
+    "⚙️ Model Information"
+)
 
 st.sidebar.write(
     f"**Model:** {model_config.get('model_name', 'Unknown')}"
@@ -481,22 +673,24 @@ st.sidebar.caption(
 
 
 # ============================================================
-# 8. CUSTOMER INPUT FORM
+# 10. CUSTOMER INPUT FORM
 # ============================================================
 
-st.header("👤 Enter Customer Information")
+st.header(
+    "👤 Enter Customer Information"
+)
 
 with st.form("customer_prediction_form"):
 
     col1, col2, col3 = st.columns(3)
 
-    # --------------------------------------------------------
     # PERSONAL INFORMATION
-    # --------------------------------------------------------
 
     with col1:
 
-        st.subheader("Personal Information")
+        st.subheader(
+            "Personal Information"
+        )
 
         gender = st.selectbox(
             "Gender",
@@ -526,13 +720,13 @@ with st.form("customer_prediction_form"):
             step=1
         )
 
-    # --------------------------------------------------------
     # SERVICE INFORMATION
-    # --------------------------------------------------------
 
     with col2:
 
-        st.subheader("Service Information")
+        st.subheader(
+            "Service Information"
+        )
 
         phone_service = st.selectbox(
             "Phone Service",
@@ -540,9 +734,11 @@ with st.form("customer_prediction_form"):
         )
 
         multiple_lines_options = (
+
             ["No phone service", "No", "Yes"]
             if phone_service == "No"
             else ["No", "Yes"]
+
         )
 
         multiple_lines = st.selectbox(
@@ -557,11 +753,16 @@ with st.form("customer_prediction_form"):
 
         if internet_service == "No":
 
-            internet_options = ["No internet service"]
+            internet_options = [
+                "No internet service"
+            ]
 
         else:
 
-            internet_options = ["Yes", "No"]
+            internet_options = [
+                "Yes",
+                "No"
+            ]
 
         online_security = st.selectbox(
             "Online Security",
@@ -593,13 +794,13 @@ with st.form("customer_prediction_form"):
             internet_options
         )
 
-    # --------------------------------------------------------
     # BILLING INFORMATION
-    # --------------------------------------------------------
 
     with col3:
 
-        st.subheader("Billing Information")
+        st.subheader(
+            "Billing Information"
+        )
 
         contract = st.selectbox(
             "Contract",
@@ -650,12 +851,12 @@ with st.form("customer_prediction_form"):
 
 
 # ============================================================
-# 9. PREDICTION AND RESULTS
+# 11. PREDICTION AND RESULTS
 # ============================================================
 
 if submitted:
 
-    # Validate customer information
+    # VALIDATION
 
     if tenure == 0 and total_charges != 0:
 
@@ -666,7 +867,11 @@ if submitted:
 
         st.stop()
 
-    if tenure > 0 and monthly_charges > 0 and total_charges == 0:
+    if (
+        tenure > 0
+        and monthly_charges > 0
+        and total_charges == 0
+    ):
 
         st.error(
             "Total Charges cannot be 0 when tenure and "
@@ -675,7 +880,7 @@ if submitted:
 
         st.stop()
 
-    # Build customer record
+    # CUSTOMER RECORD
 
     customer_data = {
 
@@ -701,35 +906,64 @@ if submitted:
 
     }
 
-    # Convert dictionary to DataFrame
+    # PREDICTION
 
-    input_df = pd.DataFrame([customer_data])
+    try:
 
-    # Feature engineering
+        input_df = pd.DataFrame(
+            [customer_data]
+        )
 
-    input_df = add_features(input_df)
+        input_df = add_features(input_df)
 
-    # Predict churn probability
+        prediction_probabilities = model.predict_proba(
+            input_df
+        )
 
-    probability = float(
-        model.predict_proba(input_df)[0][1]
-    )
+        if prediction_probabilities.shape[1] < 2:
 
-    # Apply optimized decision threshold
+            raise ValueError(
+                "Model does not provide positive-class probability."
+            )
+
+        probability = float(
+            prediction_probabilities[0][1]
+        )
+
+        if (
+            not np.isfinite(probability)
+            or not 0 <= probability <= 1
+        ):
+
+            raise ValueError(
+                "Invalid prediction probability."
+            )
+
+    except Exception as error:
+
+        st.error(
+            f"Unable to generate prediction: {error}"
+        )
+
+        st.stop()
 
     prediction = int(
         probability >= THRESHOLD
     )
 
-    risk_category = get_risk_category(probability)
+    risk_category = get_risk_category(
+        probability
+    )
 
     # --------------------------------------------------------
-    # DISPLAY PREDICTION RESULTS
+    # PREDICTION RESULTS
     # --------------------------------------------------------
 
     st.markdown("---")
 
-    st.header("📈 Prediction Results")
+    st.header(
+        "📈 Prediction Results"
+    )
 
     result_col1, result_col2, result_col3 = st.columns(3)
 
@@ -750,9 +984,11 @@ if submitted:
     with result_col3:
 
         prediction_text = (
+
             "Likely to Churn"
             if prediction == 1
             else "Likely to Stay"
+
         )
 
         st.metric(
@@ -771,7 +1007,9 @@ if submitted:
 
     st.markdown("---")
 
-    st.header("💡 Business Recommendation")
+    st.header(
+        "💡 Business Recommendation"
+    )
 
     if prediction == 1:
 
@@ -780,7 +1018,9 @@ if submitted:
             "at the selected decision threshold."
         )
 
-        st.write("**Suggested actions:**")
+        st.write(
+            "**Suggested actions:**"
+        )
 
         st.markdown(
             """
@@ -798,7 +1038,9 @@ if submitted:
             "at the selected decision threshold."
         )
 
-        st.write("**Suggested actions:**")
+        st.write(
+            "**Suggested actions:**"
+        )
 
         st.markdown(
             """
@@ -825,7 +1067,9 @@ if submitted:
 
     st.markdown("---")
 
-    with st.expander("View Submitted Customer Information"):
+    with st.expander(
+        "View Submitted Customer Information"
+    ):
 
         st.dataframe(
             pd.DataFrame([customer_data]),
@@ -835,14 +1079,14 @@ if submitted:
 
 
 # ============================================================
-# 10. MODEL PERFORMANCE DASHBOARD
+# 12. MODEL PERFORMANCE DASHBOARD
 # ============================================================
 
 show_model_performance()
 
 
 # ============================================================
-# 11. FOOTER
+# 13. FOOTER
 # ============================================================
 
 st.markdown("---")
