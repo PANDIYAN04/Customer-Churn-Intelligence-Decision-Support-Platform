@@ -196,53 +196,75 @@ def show_customer_visualizations(
         )
 
     # --------------------------------------------------------
+
+    # --------------------------------------------------------
     # CHART 3: CUSTOMER TENURE COMPARISON
     # --------------------------------------------------------
 
     st.subheader("3. Customer Tenure Comparison")
 
-    retained_tenure = historical_data.loc[
-        historical_data["Churn"] == 0,
-        "tenure"
-    ]
+    # Convert tenure values to numeric
+    retained_tenure = pd.to_numeric(
+        historical_data.loc[
+            historical_data["Churn"] == 0, "tenure"
+        ],
+        errors="coerce"
+    ).dropna()
 
-    churned_tenure = historical_data.loc[
-        historical_data["Churn"] == 1,
-        "tenure"
-    ]
+    churned_tenure = pd.to_numeric(
+        historical_data.loc[
+            historical_data["Churn"] == 1, "tenure"
+        ],
+        errors="coerce"
+    ).dropna()
 
-    fig, ax = plt.subplots(figsize=(9, 5))
+    customer_tenure = pd.to_numeric(
+        pd.Series([customer_data["tenure"]]),
+        errors="coerce"
+    ).iloc[0]
 
-    ax.boxplot(
-        [retained_tenure, churned_tenure],
-        labels=["Retained", "Churned"],
-        patch_artist=True
-    )
+    # Create chart
+    if len(retained_tenure) > 0 and len(churned_tenure) > 0:
 
-    customer_tenure = customer_data["tenure"]
+        fig, ax = plt.subplots(figsize=(9, 5))
 
-    ax.scatter(
-        [1, 2],
-        [customer_tenure, customer_tenure],
-        color="red",
-        marker="D",
-        s=90,
-        label="Selected Customer",
-        zorder=5
-    )
+        ax.boxplot(
+            [retained_tenure.values, churned_tenure.values],
+            tick_labels=["Retained", "Churned"],
+            patch_artist=True
+        )
 
-    ax.set_ylabel("Tenure (Months)")
-    ax.set_title("Tenure Distribution by Historical Churn Group")
-    ax.legend()
+        # Selected customer marker
+        if pd.notna(customer_tenure):
+            ax.scatter(
+                [1, 2],
+                [customer_tenure, customer_tenure],
+                color="red",
+                marker="D",
+                s=90,
+                label="Selected Customer",
+                zorder=5
+            )
+            ax.legend()
 
-    st.pyplot(fig)
-    plt.close(fig)
+        ax.set_ylabel("Tenure (Months)")
+        ax.set_title("Tenure Distribution by Historical Churn Group")
 
-    st.caption(
-        "The box plots show historical customer tenure "
-        "distributions. Red diamonds indicate the selected "
-        "customer's tenure."
-    )
+        st.pyplot(fig)
+        plt.close(fig)
+
+        st.caption(
+            "The box plots show historical customer tenure "
+            "distributions. Red diamonds indicate the selected "
+            "customer's tenure."
+        )
+
+    else:
+        st.warning(
+            "Not enough valid historical tenure data "
+            "to generate this comparison."
+        )
+
 
     # --------------------------------------------------------
     # CHART 4: MONTHLY CHARGES COMPARISON
